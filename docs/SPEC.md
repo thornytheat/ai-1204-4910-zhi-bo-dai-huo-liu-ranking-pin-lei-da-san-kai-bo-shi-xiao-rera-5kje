@@ -30,10 +30,10 @@ live_slate_ledger (M7)      ──→ M1..M6 public facades + core.slate_store_d
 
 | 表名 | 所属写入模块 | 主键 / 索引 | 核心字段与状态传播含义 |
 | --- | --- | --- | --- |
-| `freshness_epochs` | M3 `stream_freshness_decay` | `room_id` | 记录 `stream_start_ts`、`freshness_factor`、`valid_deal_count`、`leaked_future_events` 与递增 `epoch_version` |
-| `host_exposure_windows` | M4 `host_window_limiter` | `exposure_id` + `(host_id, viewer_id, exposed_ts)` | 记录 `[window_start_ts, window_end_ts)` 半开窗曝光与 `window_version`，供下一轮请求执行频控和冷却 |
-| `newcomer_quota_ledgers` | M6 `newcomer_slot_booster` | `(plan_id, bucket_key)` | 记录 `allocated_slots`、`consumed_slots`、`remaining_slots` 与 `quota_version`，严格保证 `allocated = consumed + remaining` |
-| `slate_commit_records` | M7 `live_slate_ledger` | `slate_id` | 记录跨模块版本号、守恒审计结论 `conservation_passed`、`digest_sha256` 与完整回放 JSON |
+| `freshness_epochs` | M3 `stream_freshness_decay` | `room_id` | 记录 `stream_start_ts`、`freshness_factor`、`valid_deal_count`、`leaked_future_events` 与递增 `epoch_version`；以 `last_request_ts` 为单调水位线，晚到旧请求不覆盖新热度 |
+| `host_exposure_windows` | M4 `host_window_limiter` | `exposure_id` + `(host_id, viewer_id, exposed_ts)` | 记录 `[window_start_ts, window_end_ts)` 半开窗曝光与 `window_version`，供下一轮请求执行频控和冷却；按 `slate_id` 去重保证重试不重复记曝光 |
+| `newcomer_quota_ledgers` | M6 `newcomer_slot_booster` | `(plan_id, bucket_key)` | 记录 `allocated_slots`、`consumed_slots`、`remaining_slots` 与 `quota_version`，严格保证 `allocated = consumed + remaining`；重试请求不重复扣减 |
+| `slate_commit_records` | M7 `live_slate_ledger` | `slate_id`（`request_id` 唯一） | 记录跨模块版本号、守恒审计结论 `conservation_passed`/`publishable`、`digest_sha256` 与完整回放 JSON；`request_id` 唯一约束实现请求级幂等 |
 
 ## 4. 核心算法规则与守恒不变式
 
@@ -47,6 +47,10 @@ live_slate_ledger (M7)      ──→ M1..M6 public facades + core.slate_store_d
 5. **最大余额法保量配额（M6）**：基于 `Decimal` 精确计算每档理论份额与小数余数，按余数降序补齐整数坑位并尊重上下限约束，事务扣减时禁止透支剩余配额。
 6. **品类滑动窗打散与安全指标（M5）**：贪心类 DPP 边际增益在滑动窗上限与禁止相邻同品类约束下选排，并保护新主播剩余保量坑位；无正样本或空候选池时 `NDCG@K / Recall@K / Precision@K / MRR / MAP` 安全返回 `0.0` 并标记 `has_positive_labels=False`。
 7. **账本守恒与回放（M7）**：每次落单强制核对 `len(slate) == sum(category_counts)`、单页主播唯一、配额扣减账实一致，并基于规范化 JSON 计算 SHA-256 摘要供事后回放验真。
+8. **同屏终排与取舍回执（M5/M6/M7 联动）**：直播流排序与新人保量在同一屏内共同产出终排；M5 对每个坑位输出一条 `tradeoff_decisions` 取舍记录。当新人席位与相邻同类/滑动窗间隔冲突时，先做本屏后续坑位的补位前瞻：存在后续合规补位机会则守打散并延后席位（`hold_scatter_defer_slot`，零撞品类），不存在则硬保席位并显式记录被放宽的间隔规则（`hard_protect_newcomer_slot` + `relaxed_rule`）。
+9. **热度时间单调（M3）**：`freshness_epochs` 以 `last_request_ts` 为水位线，晚到的更旧 `request_ts` 一律不覆盖较新开播热度，保留既有 `epoch_version`，并在批次结果 `stale_skipped_room_ids` 中交代被跳过的直播间；相等时间戳允许重算。
+10. **请求级幂等（M7/M4/M6）**：`slate_commit_records.request_id` 唯一；同一 `request_id` 重试直接回放原始终排（`idempotent_replayed=true`），不重复扣减新人保量、不重复写入主播曝光（曝光按 `slate_id` 去重）。
+11. **未兑现席位与发布闸门（M5/M7）**：未填入终排的新人保留位不计消耗，按桶在 `newcomer_slot_gaps` 写明缺口与原因，并保证 `filled + gap == reserved`。终排在任何配额扣减/曝光写入之前先过 `preflight_publish_gate` 预检；对账不符（含透支、缺口账不平、无取舍记录的间隔放宽）抛出 `UnreconciledSlateError` 并以 HTTP 422 拒绝发布，不落任何状态。
 
 ## 5. HTTP API 路由清单
 

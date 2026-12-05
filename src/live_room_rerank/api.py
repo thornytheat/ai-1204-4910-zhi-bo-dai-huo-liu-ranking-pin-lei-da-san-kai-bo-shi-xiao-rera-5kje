@@ -10,7 +10,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from live_room_rerank.core.slate_store_db import LiveSlateDatabase, load_rerank_policy
-from live_room_rerank.live_slate_ledger.contracts import SlatePipelineInput
+from live_room_rerank.live_slate_ledger.contracts import (
+    SlatePipelineInput,
+    UnreconciledSlateError,
+)
 from live_room_rerank.live_slate_ledger.service import LiveSlateLedgerService
 from live_room_rerank.newcomer_slot_booster.contracts import NewcomerQuotaBucket
 from live_room_rerank.position_ips_debiaser.contracts import RawRoomExposure
@@ -126,6 +129,13 @@ class LiveRerankHttpApp:
                 return HTTPStatus.OK, rec
 
             return HTTPStatus.NOT_FOUND, {"error": f"Route not found: {verb} {path}"}
+        except UnreconciledSlateError as exc:
+            # An unreconciled slate is blocked before any quota/exposure write.
+            return HTTPStatus.UNPROCESSABLE_ENTITY, {
+                "error": "slate_blocked_from_publish",
+                "slate_id": exc.slate_id,
+                "block_reasons": exc.reasons,
+            }
         except (KeyError, ValueError, TypeError) as exc:
             return HTTPStatus.BAD_REQUEST, {"error": str(exc)}
         except Exception as exc:

@@ -73,12 +73,27 @@ class ConservationAudit:
     temporal_leak_blocked_count: int
     host_window_blocked_count: int
     all_passed: bool
+    publishable: bool = True
+    publish_block_reasons: tuple[str, ...] = field(default_factory=tuple)
+    newcomer_gap_total: int = 0
     notes: tuple[str, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["notes"] = list(self.notes)
+        data["publish_block_reasons"] = list(self.publish_block_reasons)
         return data
+
+
+class UnreconciledSlateError(RuntimeError):
+    """Raised when a slate fails reconciliation and must not be published."""
+
+    def __init__(self, reasons: list[str], slate_id: str) -> None:
+        self.reasons = list(reasons)
+        self.slate_id = slate_id
+        super().__init__(
+            f"Unreconciled slate {slate_id} blocked from publish: {'; '.join(self.reasons)}"
+        )
 
 
 @dataclass(frozen=True)
@@ -100,6 +115,8 @@ class SlateCommitRecord:
     batch_feature_stats: tuple[WelfordRunningStats, ...]
     leaked_event_ids: tuple[str, ...]
     digest_sha256: str
+    idempotent_replayed: bool = False
+    stale_skipped_room_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +135,8 @@ class SlateCommitRecord:
             "batch_feature_stats": [s.to_dict() for s in self.batch_feature_stats],
             "leaked_event_ids": list(self.leaked_event_ids),
             "digest_sha256": self.digest_sha256,
+            "idempotent_replayed": self.idempotent_replayed,
+            "stale_skipped_room_ids": list(self.stale_skipped_room_ids),
         }
 
 

@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
+
+
+# Decision reason vocabulary for newcomer-slot vs. category-scatter trade-offs.
+TRADEOFF_HOLD_SCATTER = "hold_scatter_defer_slot"
+TRADEOFF_HARD_PROTECT_SLOT = "hard_protect_newcomer_slot"
+TRADEOFF_RELAXED_WINDOW = "relaxed_category_window"
+TRADEOFF_NO_CONFLICT = "no_conflict"
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,37 @@ class SlateQualityMetrics:
 
 
 @dataclass(frozen=True)
+class SlateTradeoffDecision:
+    """Audit record explaining a newcomer-slot vs. category-scatter trade-off."""
+
+    slot_index: int
+    decision: str
+    room_id: str
+    quota_bucket: str
+    category: str
+    backfill_opportunity: bool
+    detail: str
+    relaxed_rule: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class NewcomerSlotGap:
+    """Unfulfilled reserved-slot gap for one newcomer quota bucket."""
+
+    quota_bucket: str
+    reserved_slots: int
+    filled_slots: int
+    gap_slots: int
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class RerankedLiveSlate:
     """Final reranked livestream feed slate produced by M5."""
 
@@ -84,6 +122,11 @@ class RerankedLiveSlate:
     newcomer_usage_by_bucket: dict[str, int]
     dropped_room_ids: tuple[str, ...]
     constraint_satisfied: bool
+    reserved_slots_by_bucket: dict[str, int] = field(default_factory=dict)
+    newcomer_slot_gaps: tuple[NewcomerSlotGap, ...] = field(default_factory=tuple)
+    relaxed_constraints: tuple[str, ...] = field(default_factory=tuple)
+    tradeoff_decisions: tuple[SlateTradeoffDecision, ...] = field(default_factory=tuple)
+    backfill_opportunities_remaining: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -94,4 +137,9 @@ class RerankedLiveSlate:
             "newcomer_usage_by_bucket": dict(self.newcomer_usage_by_bucket),
             "dropped_room_ids": list(self.dropped_room_ids),
             "constraint_satisfied": self.constraint_satisfied,
+            "reserved_slots_by_bucket": dict(self.reserved_slots_by_bucket),
+            "newcomer_slot_gaps": [g.to_dict() for g in self.newcomer_slot_gaps],
+            "relaxed_constraints": list(self.relaxed_constraints),
+            "tradeoff_decisions": [d.to_dict() for d in self.tradeoff_decisions],
+            "backfill_opportunities_remaining": self.backfill_opportunities_remaining,
         }

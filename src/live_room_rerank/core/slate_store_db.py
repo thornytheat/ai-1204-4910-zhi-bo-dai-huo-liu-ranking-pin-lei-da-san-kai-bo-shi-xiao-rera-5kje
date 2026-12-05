@@ -143,7 +143,7 @@ class LiveSlateDatabase:
 
                 CREATE TABLE IF NOT EXISTS slate_commit_records (
                     slate_id TEXT PRIMARY KEY,
-                    request_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL UNIQUE,
                     viewer_id TEXT NOT NULL,
                     request_ts INTEGER NOT NULL,
                     plan_id TEXT NOT NULL,
@@ -157,6 +157,8 @@ class LiveSlateDatabase:
                     payload_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_slate_commits_request
+                    ON slate_commit_records (request_id);
                 """
             )
 
@@ -170,12 +172,21 @@ class LiveSlateDatabase:
         valid_deal_count: int,
         leaked_future_events: int,
         updated_at: int,
-    ) -> int:
+    ) -> tuple[int, bool]:
+        """Monotonic freshness epoch upsert.
+
+        Returns ``(epoch_version, applied)``. A late-arriving request whose
+        ``last_request_ts`` is older than the persisted watermark never
+        overwrites the newer broadcast heat: the existing row is preserved and
+        ``applied=False`` is reported so callers keep the prior epoch version.
+        """
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT epoch_version FROM freshness_epochs WHERE room_id = ?",
+                "SELECT epoch_version, last_request_ts FROM freshness_epochs WHERE room_id = ?",
                 (room_id,),
             ).fetchone()
+            if row is not None and int(row["last_request_ts"]) > int(last_request_ts):
+                return int(row["epoch_version"]), False
             next_version = 1 if row is None else int(row["epoch_version"]) + 1
             conn.execute(
                 """
@@ -206,7 +217,16 @@ class LiveSlateDatabase:
                     updated_at,
                 ),
             )
-            return next_version
+            return next_version, True
+
+    def fetch_freshness_watermark(self, room_id: str) -> dict[str, Any] | None:
+        """Return the persisted freshness watermark row for one room, if any."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM freshness_epochs WHERE room_id = ?",
+                (room_id,),
+            ).fetchone()
+            return None if row is None else dict(row)
 
     def fetch_freshness_epochs(self, room_ids: list[str] | None = None) -> list[dict[str, Any]]:
         with self.transaction() as conn:
@@ -231,6 +251,14 @@ class LiveSlateDatabase:
             ).fetchone()
             next_version = int(row["ver"]) + 1
             for rec in records:
+                # Idempotency guard: retried requests reusing the same slate_id
+                # must not double-record host exposures.
+                dup = conn.execute(
+                    "SELECT 1 FROM host_exposure_windows WHERE slate_id = ? AND host_id = ? LIMIT 1",
+                    (rec["slate_id"], rec["host_id"]),
+                ).fetchone()
+                if dup is not None:
+                    continue
                 conn.execute(
                     """
                     INSERT INTO host_exposure_windows (
@@ -250,6 +278,15 @@ class LiveSlateDatabase:
                     ),
                 )
             return next_version
+
+    def has_slate_exposures(self, slate_id: str) -> bool:
+        """Check whether a slate's host exposures were already persisted (retry guard)."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM host_exposure_windows WHERE slate_id = ? LIMIT 1",
+                (slate_id,),
+            ).fetchone()
+            return row is not None
 
     def max_host_window_version(self) -> int:
         with self.transaction() as conn:
@@ -421,6 +458,20 @@ class LiveSlateDatabase:
             row = conn.execute(
                 "SELECT * FROM slate_commit_records WHERE slate_id = ?",
                 (slate_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["conservation_passed"] = bool(item["conservation_passed"])
+            item["payload"] = json.loads(item.pop("payload_json"))
+            return item
+
+    def fetch_slate_commit_by_request(self, request_id: str) -> dict[str, Any] | None:
+        """Idempotency lookup: return the already-committed slate for a request_id, if any."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM slate_commit_records WHERE request_id = ?",
+                (request_id,),
             ).fetchone()
             if row is None:
                 return None

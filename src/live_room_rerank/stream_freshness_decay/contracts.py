@@ -88,6 +88,7 @@ class FreshnessEpochBatch:
     total_leaked_future_events: int
     max_epoch_version: int
     leaked_event_ids: tuple[str, ...]
+    stale_skipped_room_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,4 +98,5 @@ class FreshnessEpochBatch:
             "total_leaked_future_events": self.total_leaked_future_events,
             "max_epoch_version": self.max_epoch_version,
             "leaked_event_ids": list(self.leaked_event_ids),
+            "stale_skipped_room_ids": list(self.stale_skipped_room_ids),
         }

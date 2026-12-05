@@ -101,6 +101,7 @@ def evaluate_freshness_batch(
     total_valid = 0
     total_leaked = 0
     max_epoch = 0
+    stale_room_ids: list[str] = []
 
     for cand in ranked_candidates:
         if cand.is_padding:
@@ -137,7 +138,9 @@ def evaluate_freshness_batch(
 
         epoch_ver = 1
         if db is not None:
-            epoch_ver = db.upsert_freshness_epoch(
+            # Monotonic guard: a late-arriving (older) request must never
+            # overwrite the newer broadcast heat persisted for this room.
+            epoch_ver, applied = db.upsert_freshness_epoch(
                 room_id=cand.room_id,
                 host_id=cand.host_id,
                 stream_start_ts=cand.stream_start_ts,
@@ -147,6 +150,8 @@ def evaluate_freshness_batch(
                 leaked_future_events=leaked_count,
                 updated_at=request_ts,
             )
+            if not applied:
+                stale_room_ids.append(cand.room_id)
         max_epoch = max(max_epoch, epoch_ver)
 
         decayed_list.append(
@@ -179,4 +184,5 @@ def evaluate_freshness_batch(
         total_leaked_future_events=total_leaked,
         max_epoch_version=max_epoch,
         leaked_event_ids=tuple(sorted(all_leaked_ids)),
+        stale_skipped_room_ids=tuple(sorted(stale_room_ids)),
     )
